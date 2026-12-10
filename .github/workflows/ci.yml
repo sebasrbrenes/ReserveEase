@@ -54,7 +54,9 @@ jobs:
 
   e2e:
     name: end-to-end
-    runs-on: ubuntu-latest
+    # Playwright 1.56 does not install Chromium on Ubuntu 26.04 (the new
+    # ubuntu-latest), so this job stays on 24.04 until Playwright is updated.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
