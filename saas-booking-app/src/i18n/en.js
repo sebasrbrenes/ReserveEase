@@ -269,6 +269,14 @@ const en = {
       on: 'Client emails turned on',
       failed: 'Could not save the email preference.',
     },
+    anyStaff: {
+      title: 'Anyone on the team',
+      help: 'Let clients book with "no preference" when several people offer the service. They get whoever is free at that time and has the fewest appointments that day.',
+      label: 'Let clients book without choosing a team member',
+      off: '"No preference" option turned off',
+      on: '"No preference" option turned on',
+      failed: 'Could not save the preference.',
+    },
     hours: {
       title: 'Hours',
       help: 'Changes in this section are saved as soon as you make them.',

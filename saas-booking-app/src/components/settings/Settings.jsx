@@ -42,6 +42,33 @@ const TIME_OPTIONS = Array.from({ length: 48 }, (_, i) => {
   return `${displayHour}:${minute} ${ampm}`;
 });
 
+// A card with one on/off switch that saves as soon as it changes.
+function SwitchSection({ title, help, label, checked, onChange }) {
+  return (
+    <section className="hd-card p-4 sm:p-5 mb-6">
+      <h2 className="hd-title text-3xl mb-2">{title}</h2>
+      <label className="flex items-center justify-between gap-4 cursor-pointer">
+        <span className="hd-help">{help}</span>
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label={label}
+          aria-checked={checked}
+          checked={checked}
+          onChange={onChange}
+          className="sr-only peer"
+        />
+        <span
+          aria-hidden="true"
+          className={`relative shrink-0 w-12 h-7 border-2 border-ink rounded-full shadow-[2px_2px_0_theme(colors.ink.DEFAULT)] transition-colors peer-focus-visible:outline peer-focus-visible:outline-[3px] peer-focus-visible:outline-offset-2 peer-focus-visible:outline-marker ${checked ? 'bg-marker' : 'bg-paper-deep'}`}
+        >
+          <span className={`absolute left-0.5 top-0.5 w-5 h-5 bg-white border-2 border-ink rounded-full transition-transform ${checked ? 'translate-x-5' : ''}`} />
+        </span>
+      </label>
+    </section>
+  );
+}
+
 const Settings = () => {
   const navigate = useNavigate();
   const { hash } = useLocation();
@@ -250,6 +277,13 @@ const Settings = () => {
   const handleToggleClientEmails = () => saveSection(
     { business: { ...settings.business, clientEmails: !clientEmails } },
     { success: clientEmails ? copy.emails.off : copy.emails.on, failure: copy.emails.failed },
+  );
+
+  // Whether clients may book with "no preference" and get someone assigned.
+  const anyStaffOption = settings?.business?.anyStaffOption !== false;
+  const handleToggleAnyStaff = () => saveSection(
+    { business: { ...settings.business, anyStaffOption: !anyStaffOption } },
+    { success: anyStaffOption ? copy.anyStaff.off : copy.anyStaff.on, failure: copy.anyStaff.failed },
   );
 
   const handleBusinessSettingsChange = (e) => {
@@ -513,29 +547,16 @@ const Settings = () => {
         </section>
 
         {/* Client emails */}
-        <section className="hd-card p-4 sm:p-5 mb-6">
-          <h2 className="hd-title text-3xl mb-2">{copy.emails.title}</h2>
-          <label className="flex items-center justify-between gap-4 cursor-pointer">
-            <span className="hd-help">
-              {copy.emails.help}
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label={copy.emails.label}
-              aria-checked={clientEmails}
-              checked={clientEmails}
-              onChange={handleToggleClientEmails}
-              className="sr-only peer"
-            />
-            <span
-              aria-hidden="true"
-              className={`relative shrink-0 w-12 h-7 border-2 border-ink rounded-full shadow-[2px_2px_0_theme(colors.ink.DEFAULT)] transition-colors peer-focus-visible:outline peer-focus-visible:outline-[3px] peer-focus-visible:outline-offset-2 peer-focus-visible:outline-marker ${clientEmails ? 'bg-marker' : 'bg-paper-deep'}`}
-            >
-              <span className={`absolute left-0.5 top-0.5 w-5 h-5 bg-white border-2 border-ink rounded-full transition-transform ${clientEmails ? 'translate-x-5' : ''}`} />
-            </span>
-          </label>
-        </section>
+        <SwitchSection
+          title={copy.emails.title} help={copy.emails.help} label={copy.emails.label}
+          checked={clientEmails} onChange={handleToggleClientEmails}
+        />
+
+        {/* "No preference" staff option on the booking page */}
+        <SwitchSection
+          title={copy.anyStaff.title} help={copy.anyStaff.help} label={copy.anyStaff.label}
+          checked={anyStaffOption} onChange={handleToggleAnyStaff}
+        />
 
         {/* Business Hours */}
         <section id="horario" className="hd-card p-4 sm:p-5 mb-6 scroll-mt-4">

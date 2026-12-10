@@ -123,6 +123,7 @@ export const legacyToV2 = ({ uid, settings = {}, existingSlug }) => {
     },
     weeklySchedule,
     clientEmails: legacy.clientEmails !== false,
+    anyStaffOption: legacy.anyStaffOption !== false,
     language,
     schemaVersion: SCHEMA_VERSION,
   });
@@ -135,6 +136,7 @@ export const legacyToV2 = ({ uid, settings = {}, existingSlug }) => {
     currency,
     language,
     status: business.status,
+    anyStaffOption: business.anyStaffOption,
     services: services.filter((s) => s.active),
     staff: staff.filter((m) => m.active),
   });

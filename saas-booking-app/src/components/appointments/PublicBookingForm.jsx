@@ -14,6 +14,21 @@ import { PRIVACY_URL, PRIVACY_URL_EN } from '../../utils/links';
 // Shown with the form; bump it when the privacy notice on the landing changes (PrivacyPolicy.jsx).
 const PRIVACY_NOTICE_VERSION = '2026-10';
 
+// staffId for "no preference": the server assigns someone free at that time.
+const ANY_STAFF = 'any';
+
+// Staff members who offer a service.
+const staffFor = (business, serviceId) => business?.staff.filter((s) => s.serviceIds.includes(serviceId)) ?? [];
+
+// Staff preselected for a service: the only one who offers it, or "no
+// preference" when several do and the business allows it.
+const defaultStaffId = (business, serviceId) => {
+  const staff = staffFor(business, serviceId);
+  if (staff.length === 1) return staff[0].id;
+  if (staff.length > 1 && business.anyStaffOption !== false) return ANY_STAFF;
+  return '';
+};
+
 // Form fields for the paths the API reports in its field errors.
 const FIELD_BY_PATH = { 'client.name': 'clientName', 'client.email': 'email', 'client.phoneE164': 'phone', notes: 'notes' };
 const FIELD_ORDER = ['clientName', 'email', 'phone', 'notes'];
@@ -87,10 +102,8 @@ export default function PublicBookingForm() {
     return () => { cancelled = true; };
   }, [slug]);
 
-  const availableStaff = useMemo(
-    () => business?.staff.filter((s) => s.serviceIds.includes(form.serviceId)) ?? [],
-    [business, form.serviceId]
-  );
+  const availableStaff = useMemo(() => staffFor(business, form.serviceId), [business, form.serviceId]);
+  const offerAnyStaff = availableStaff.length > 1 && business?.anyStaffOption !== false;
 
   useEffect(() => {
     if (!form.serviceId || !form.staffId || !form.date) {
@@ -116,7 +129,7 @@ export default function PublicBookingForm() {
   const handleChange = (e) => {
     const { name, value } = e.target;
     if (errors[name]) setErrors((prev) => ({ ...prev, [name]: undefined }));
-    if (name === 'serviceId') update({ serviceId: value, staffId: '', startsAt: '' });
+    if (name === 'serviceId') update({ serviceId: value, staffId: defaultStaffId(business, value), startsAt: '' });
     else if (name === 'staffId') update({ staffId: value, startsAt: '' });
     else if (name === 'phone') update({ phone: value.replace(/[^0-9]/g, '') });
     else update({ [name]: value });
@@ -151,9 +164,9 @@ export default function PublicBookingForm() {
         ...(business.smsConsent && phone && smsConsent ? { smsConsentVersion: business.smsConsent.version } : {}),
       }, idempotencyKey);
       const service = business.services.find((s) => s.id === form.serviceId);
-      const staff = business.staff.find((s) => s.id === form.staffId);
+      const staff = business.staff.find((s) => s.id === (booking.staffId ?? form.staffId));
       navigate(`/booking/success/${slug}`, {
-        state: { booking, businessName: business.name, serviceName: service?.name, staffName: staff?.displayName, language },
+        state: { booking, businessName: business.name, serviceName: service?.name, staffName: booking.staffName ?? staff?.displayName, language },
       });
     } catch (error) {
       // The server answered: this attempt is settled, the next one is new.
@@ -228,12 +241,15 @@ export default function PublicBookingForm() {
               </div>
               <div>
                 <label htmlFor="staffId" className="hd-label">{t.staff} *</label>
-                <select id="staffId" name="staffId" value={form.staffId} onChange={handleChange} className="hd-input" required disabled={!form.serviceId}>
-                  <option value="">{form.serviceId ? t.chooseStaff : t.chooseServiceFirst}</option>
+                <select id="staffId" name="staffId" value={form.staffId} onChange={handleChange} className="hd-input" required disabled={!form.serviceId}
+                  aria-describedby={form.staffId === ANY_STAFF ? 'staff-help' : undefined}>
+                  {!form.staffId && <option value="">{form.serviceId ? t.chooseStaff : t.chooseServiceFirst}</option>}
+                  {offerAnyStaff && <option value={ANY_STAFF}>{t.anyStaff}</option>}
                   {availableStaff.map((s) => (
                     <option key={s.id} value={s.id}>{s.displayName}</option>
                   ))}
                 </select>
+                {form.staffId === ANY_STAFF && <p id="staff-help" className="mt-2 hd-help">{t.anyStaffHelp}</p>}
               </div>
             </Step>
 
@@ -366,7 +382,7 @@ export default function PublicBookingForm() {
               <SummaryRow label={t.service} value={service?.name} />
               <SummaryRow label={t.duration} value={service && `${service.durationMinutes} min`} />
               <SummaryRow label={t.price} value={service && formatMoney(service.priceMinor, service.currency, locale)} />
-              <SummaryRow label={t.with} value={staff?.displayName} />
+              <SummaryRow label={t.with} value={form.staffId === ANY_STAFF ? t.anyStaffSummary : staff?.displayName} />
               <SummaryRow label={t.date} value={form.date && formatLocalDate(form.date, undefined, locale)} />
               <SummaryRow label={t.time} value={form.startsAt && `${formatTime(form.startsAt, business.timezone, locale)} (${timezone})`} />
             </dl>

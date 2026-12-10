@@ -15,6 +15,7 @@
 import crypto from 'crypto';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { computeAvailability, DomainError, occupancyOf } from './availability.js';
+import { ANY_STAFF, eligibleStaff, pickLeastBusy } from './anyStaff.js';
 import { businessSchema, SCHEMA_VERSION, serviceSchema, staffSchema } from './schemas.js';
 import { localDateOf, MINUTE } from './time.js';
 import { queueNotifications } from '../notifications/jobs.js';
@@ -43,18 +44,84 @@ export const lockIdsFor = (staffId, occupied) => {
 
 const toMs = (value) => (typeof value?.toMillis === 'function' ? value.toMillis() : Date.parse(value));
 
-// Schedule exceptions (closures, blocks) of a local date that apply to a staff member.
-export const readExceptions = async (tx, base, localDate, staffId) => {
+// Schedule exceptions (closures, blocks) of a local date, for every staff member.
+const readAllExceptions = async (tx, base, localDate) => {
   const snap = await tx.get(base.collection('scheduleExceptions').where('localDate', '==', localDate));
-  return snap.docs
-    .map((doc) => doc.data())
-    .filter((e) => e.staffId == null || e.staffId === staffId)
-    .map((e) => ({ from: toMs(e.from), until: toMs(e.until) }));
+  return snap.docs.map((doc) => doc.data());
 };
+
+const exceptionsFor = (exceptions, staffId) => exceptions
+  .filter((e) => e.staffId == null || e.staffId === staffId)
+  .map((e) => ({ from: toMs(e.from), until: toMs(e.until) }));
+
+// Schedule exceptions (closures, blocks) of a local date that apply to a staff member.
+export const readExceptions = async (tx, base, localDate, staffId) => (
+  exceptionsFor(await readAllExceptions(tx, base, localDate), staffId)
+);
 
 const parseSnap = (schema, snap, code, message) => {
   if (!snap.exists) throw new DomainError(code, message);
   return schema.parse(snap.data());
+};
+
+// Whether a start time is one the availability rules offer for a staff member,
+// ignoring other bookings (the slot locks cover those).
+const offers = ({ business, service, staff, localDate, busy, now, startsAtMs }) => computeAvailability({
+  business, service, staff, localDate, busy, now,
+}).slots.some((s) => Date.parse(s.startsAt) === startsAtMs);
+
+const lockRefsFor = (base, staffId, occupied) => lockIdsFor(staffId, occupied)
+  .map((id) => base.collection('slotLocks').doc(id));
+
+// The staff member the client chose, checked against the schedule and the locks.
+const chosenStaff = async (tx, base, { business, service, staffId, localDate, startsAtMs, occupied, now }) => {
+  const staffSnap = await tx.get(base.collection('staff').doc(staffId));
+  const staff = parseSnap(staffSchema, staffSnap, 'STAFF_NOT_FOUND', 'Staff member not found');
+  const busy = await readExceptions(tx, base, localDate, staff.id);
+  if (!offers({ business, service, staff, localDate, busy, now, startsAtMs })) {
+    throw new DomainError('SLOT_NOT_OFFERED', 'This start time is not offered for the service');
+  }
+  const lockRefs = lockRefsFor(base, staff.id, occupied);
+  const lockSnaps = await tx.getAll(...lockRefs);
+  if (lockSnaps.some((snap) => snap.exists)) {
+    throw new DomainError('SLOT_UNAVAILABLE', 'This time was just taken. Choose another option.');
+  }
+  return { staff, lockRefs };
+};
+
+// "No preference": among the staff who offer the service and are free at
+// that time, the one with the fewest confirmed appointments that day.
+const assignedStaff = async (tx, base, { business, service, localDate, startsAtMs, occupied, now }) => {
+  if (!business.anyStaffOption) {
+    throw new DomainError('ANY_STAFF_DISABLED', 'Choose a staff member for this booking');
+  }
+  const staffSnap = await tx.get(base.collection('staff').where('serviceIds', 'array-contains', service.id));
+  const staffList = eligibleStaff(staffSnap.docs.map((doc) => staffSchema.parse(doc.data())), service.id);
+  if (staffList.length === 0) throw new DomainError('NO_STAFF_FOR_SERVICE', 'No staff member offers this service');
+
+  const exceptions = await readAllExceptions(tx, base, localDate);
+  const offered = staffList.filter((staff) => offers({
+    business, service, staff, localDate, busy: exceptionsFor(exceptions, staff.id), now, startsAtMs,
+  }));
+  if (offered.length === 0) throw new DomainError('SLOT_NOT_OFFERED', 'This start time is not offered for the service');
+
+  const refsByStaff = offered.map((staff) => lockRefsFor(base, staff.id, occupied));
+  const lockSnaps = await tx.getAll(...refsByStaff.flat());
+  let index = 0;
+  const free = [];
+  offered.forEach((staff, i) => {
+    const snaps = lockSnaps.slice(index, index + refsByStaff[i].length);
+    index += refsByStaff[i].length;
+    if (!snaps.some((snap) => snap.exists)) free.push({ staff, lockRefs: refsByStaff[i] });
+  });
+  if (free.length === 0) throw new DomainError('SLOT_UNAVAILABLE', 'This time was just taken. Choose another option.');
+
+  const daySnap = await tx.get(base.collection('appointments').where('localDate', '==', localDate));
+  const load = new Map();
+  daySnap.docs.map((doc) => doc.data()).filter((a) => a.status === 'confirmed')
+    .forEach((a) => load.set(a.staffId, (load.get(a.staffId) ?? 0) + 1));
+  const staff = pickLeastBusy(free.map((f) => f.staff), load);
+  return free.find((f) => f.staff.id === staff.id);
 };
 
 /**
@@ -88,14 +155,12 @@ export const createBooking = async (db, {
       return { created: false, result: stored.result };
     }
 
-    const [businessSnap, serviceSnap, staffSnap] = await tx.getAll(
+    const [businessSnap, serviceSnap] = await tx.getAll(
       base,
       base.collection('services').doc(command.serviceId),
-      base.collection('staff').doc(command.staffId),
     );
     const business = parseSnap(businessSchema, businessSnap, 'BUSINESS_NOT_FOUND', 'Business not found');
     const service = parseSnap(serviceSchema, serviceSnap, 'SERVICE_NOT_FOUND', 'Service not found');
-    const staff = parseSnap(staffSchema, staffSnap, 'STAFF_NOT_FOUND', 'Staff member not found');
     if (business.status !== 'published') throw new DomainError('BUSINESS_NOT_FOUND', 'Business not found');
 
     // SMS consent counts only with a number and the consent text currently shown.
@@ -106,21 +171,14 @@ export const createBooking = async (db, {
 
     const startsAtMs = Date.parse(command.startsAt);
     const localDate = localDateOf(startsAtMs, business.timezone);
-    const busy = await readExceptions(tx, base, localDate, staff.id);
+    const occupied = occupancyOf(service, startsAtMs);
 
     // Schedule, grid, closing time, notice and horizon: the start must be one
-    // the availability rules would offer, ignoring other bookings (locks cover those).
-    const { slots } = computeAvailability({ business, service, staff, localDate, busy, now: clock() });
-    if (!slots.some((s) => Date.parse(s.startsAt) === startsAtMs)) {
-      throw new DomainError('SLOT_NOT_OFFERED', 'This start time is not offered for the service');
-    }
-
-    const occupied = occupancyOf(service, startsAtMs);
-    const lockRefs = lockIdsFor(staff.id, occupied).map((id) => base.collection('slotLocks').doc(id));
-    const lockSnaps = await tx.getAll(...lockRefs);
-    if (lockSnaps.some((snap) => snap.exists)) {
-      throw new DomainError('SLOT_UNAVAILABLE', 'This time was just taken. Choose another option.');
-    }
+    // the availability rules would offer, and its slot locks must be free.
+    const context = { business, service, localDate, startsAtMs, occupied, now: clock() };
+    const { staff, lockRefs } = command.staffId === ANY_STAFF
+      ? await assignedStaff(tx, base, context)
+      : await chosenStaff(tx, base, { ...context, staffId: command.staffId });
 
     // Writes
     const endsAtMs = startsAtMs + service.durationMinutes * MINUTE;
@@ -138,6 +196,8 @@ export const createBooking = async (db, {
       localDate,
       status: 'confirmed',
       source,
+      // Whether the server picked the staff member (the client had no preference).
+      staffAssigned: command.staffId === ANY_STAFF,
       client: command.client,
       serviceSnapshot: {
         name: service.name,
@@ -191,6 +251,8 @@ export const createBooking = async (db, {
       endsAt: new Date(endsAtMs).toISOString(),
       timezone: business.timezone,
       notificationStatus: 'queued',
+      staffId: staff.id,
+      staffName: staff.displayName,
       managePath: managePathFor({ businessId, id: appointmentRef.id, manageKey }),
     };
     tx.create(keyRef, {
