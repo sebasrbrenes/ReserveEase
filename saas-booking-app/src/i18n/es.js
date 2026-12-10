@@ -271,6 +271,14 @@ const es = {
       on: 'Correos a clientes encendidos',
       failed: 'No pudimos guardar la preferencia de correos.',
     },
+    anyStaff: {
+      title: 'Cualquiera del equipo',
+      help: 'Permitir que el cliente reserve "sin preferencia" cuando varias personas hacen el servicio. Se le asigna quien esté libre a esa hora y tenga menos citas ese día.',
+      label: 'Permitir reservar sin elegir a alguien del equipo',
+      off: 'Opción "sin preferencia" desactivada',
+      on: 'Opción "sin preferencia" activada',
+      failed: 'No pudimos guardar la preferencia.',
+    },
     hours: {
       title: 'Horario',
       help: 'Los cambios de esta sección se guardan en cuanto los haces.',

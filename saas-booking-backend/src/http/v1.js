@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../../config/firebase.js';
 import { computeAvailability, DomainError } from '../domain/availability.js';
 import { createBooking } from '../domain/booking.js';
+import { ANY_STAFF, combinedAvailability, eligibleStaff } from '../domain/anyStaff.js';
 import {
   cancelAppointment, listAppointments, rescheduleAppointment, toApi, transitionAppointment, updateAppointmentDetails,
 } from '../domain/appointments.js';
@@ -29,7 +30,9 @@ import {
   idSchema, languageSchema, phoneE164Schema, publicBookingRequestSchema, slugSchema,
 } from '../domain/schemas.js';
 import { shiftLocalDate } from '../domain/time.js';
-import { getBookingContext, getBusyIntervals, getPublishedBusinessBySlug } from '../repositories/businesses.js';
+import {
+  getAnyStaffContext, getBookingContext, getBusyIntervals, getBusyIntervalsByStaff, getPublishedBusinessBySlug,
+} from '../repositories/businesses.js';
 import { ApiError } from './errors.js';
 import { requestId, validate } from './middleware.js';
 
@@ -90,8 +93,26 @@ const availabilityQuery = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').refine((d) => shiftLocalDate(d, 0) === d, 'Invalid date'),
 });
 
+// Slots at which any staff member who offers the service is free ("no preference").
+const anyStaffAvailabilityFor = async (businessId, { serviceId, date }) => {
+  const { business, service, staffList } = await getAnyStaffContext(db, businessId, serviceId);
+  if (!business) throw new ApiError(404, 'BUSINESS_NOT_FOUND', 'Business not found');
+  if (!service) throw new ApiError(404, 'SERVICE_NOT_FOUND', 'Service not found');
+  if (!business.anyStaffOption) throw new ApiError(422, 'ANY_STAFF_DISABLED', 'Choose a staff member for this booking');
+
+  const staff = eligibleStaff(staffList, serviceId);
+  const busyByStaff = await getBusyIntervalsByStaff(db, business.id, staff.map((s) => s.id), [
+    shiftLocalDate(date, -1), date, shiftLocalDate(date, 1),
+  ]);
+  const { status, slots } = combinedAvailability({
+    business, service, staffList: staff, localDate: date, busyByStaff, now: Date.now(),
+  });
+  return { timezone: business.timezone, date, serviceId, staffId: ANY_STAFF, status, slots };
+};
+
 // Slots of one service and staff member on a local date, for a business id.
 const availabilityFor = async (businessId, { serviceId, staffId, date }, excludeAppointmentId) => {
+  if (staffId === ANY_STAFF) return anyStaffAvailabilityFor(businessId, { serviceId, date });
   const { business, service, staff } = await getBookingContext(db, businessId, serviceId, staffId);
   if (!business) throw new ApiError(404, 'BUSINESS_NOT_FOUND', 'Business not found');
   if (!service) throw new ApiError(404, 'SERVICE_NOT_FOUND', 'Service not found');

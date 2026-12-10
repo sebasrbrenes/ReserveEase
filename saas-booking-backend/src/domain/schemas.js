@@ -68,6 +68,8 @@ export const businessSchema = z.object({
   weeklySchedule: weeklyScheduleSchema,
   // Whether clients receive booking emails (confirmation, changes, reminders).
   clientEmails: z.boolean().default(true),
+  // Whether clients may book with "no preference" and get a staff member assigned.
+  anyStaffOption: z.boolean().default(true),
   language: languageSchema.default(DEFAULT_LANGUAGE),
   schemaVersion: z.literal(SCHEMA_VERSION),
 });
@@ -105,6 +107,7 @@ const clientSchema = z.object({
 // server and are rejected if a client sends them.
 export const publicBookingRequestSchema = z.object({
   serviceId: idSchema,
+  // A staff member's id, or "any" (domain/anyStaff.js) to have one assigned.
   staffId: idSchema,
   startsAt: utcInstantSchema,
   client: clientSchema,
@@ -126,6 +129,7 @@ export const publicBusinessSchema = z.object({
   currency: currencySchema,
   language: languageSchema.default(DEFAULT_LANGUAGE),
   status: z.enum(['draft', 'published']),
+  anyStaffOption: z.boolean().default(true),
   services: z.array(z.object({
     id: idSchema,
     name: z.string(),

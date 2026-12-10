@@ -57,3 +57,42 @@ export const getBusyIntervals = async (db, businessId, staffId, localDates, excl
   });
   return busy;
 };
+
+// Private business documents for a "no preference" availability: the business,
+// the service and every staff member who offers it.
+export const getAnyStaffContext = async (db, businessId, serviceId) => {
+  const base = db.doc(`businesses/${businessId}`);
+  const [business, service, staff] = await Promise.all([
+    base.get(),
+    base.collection('services').doc(serviceId).get(),
+    base.collection('staff').where('serviceIds', 'array-contains', serviceId).get(),
+  ]);
+  return {
+    business: parseDoc(businessSchema, business),
+    service: parseDoc(serviceSchema, service),
+    staffList: staff.docs.map((doc) => staffSchema.parse(doc.data())),
+  };
+};
+
+// getBusyIntervals for several staff members at once, keyed by staff id.
+export const getBusyIntervalsByStaff = async (db, businessId, staffIds, localDates) => {
+  const base = db.doc(`businesses/${businessId}`);
+  const [appointments, exceptions] = await Promise.all([
+    base.collection('appointments').where('localDate', 'in', localDates).get(),
+    base.collection('scheduleExceptions').where('localDate', 'in', localDates).get(),
+  ]);
+  const busy = new Map(staffIds.map((id) => [id, []]));
+  appointments.forEach((doc) => {
+    const a = doc.data();
+    if (a.status === 'confirmed' && busy.has(a.staffId)) {
+      busy.get(a.staffId).push({ from: toMs(a.occupiedFrom), until: toMs(a.occupiedUntil) });
+    }
+  });
+  exceptions.forEach((doc) => {
+    const e = doc.data();
+    const interval = { from: toMs(e.from), until: toMs(e.until) };
+    if (e.staffId == null) busy.forEach((list) => list.push(interval));
+    else busy.get(e.staffId)?.push(interval);
+  });
+  return busy;
+};
